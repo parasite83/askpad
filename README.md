@@ -7,10 +7,10 @@ Node 22 or newer. No runtime dependencies, no database, no accounts.
 
 ## Install
 
-Askpad is not on npm yet. Install it from its git repository (replace `<owner>`):
+Askpad is not on npm yet. Install it from its git repository:
 
 ```sh
-npm install -g --install-links github:<owner>/askpad
+npm install -g --install-links github:parasite83/askpad
 ```
 
 Keep `--install-links`: without it, npm 10 leaves a global install from git pointing at a temporary folder, and the `askpad` command is missing.
