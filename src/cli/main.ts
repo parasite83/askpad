@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
@@ -14,6 +15,7 @@ import {
   type QuestionInput,
   type Status,
 } from "../core/index.js";
+import { startServer, type RunningServer } from "../server/index.js";
 import { AGENT_GUIDE, COMMAND_HELP, MAIN_HELP } from "./help.js";
 import { detail, line } from "./pretty.js";
 
@@ -22,6 +24,8 @@ export interface IO {
   readStdin: () => Promise<string>;
   out: (s: string) => void;
   err: (s: string) => void;
+  /** Called with the running server by `askpad ui` (lets tests shut it down). */
+  onServer?: (server: RunningServer) => void;
 }
 
 interface Output {
@@ -378,6 +382,32 @@ async function cmdCategory(c: Ctx): Promise<Output> {
   throw usage("Usage: askpad category add <name> | remove <name> | rename <old> <new>");
 }
 
-async function cmdUi(): Promise<Output> {
-  throw new AskpadError("invalid", "The web UI is not built yet (planned for build step 3-4).");
+async function cmdUi(c: Ctx): Promise<Output> {
+  const v = c.values;
+  if (c.args.length) throw usage("'ui' takes no positional arguments.");
+  const port = str(v.port);
+  if (port !== undefined && !/^\d{1,5}$/.test(port)) throw usage(`Invalid --port ${JSON.stringify(port)}.`);
+  const dir = c.store().dir;
+  const server = await startServer({
+    dir,
+    host: str(v.host),
+    port: port === undefined ? undefined : Number(port),
+    allowedHosts: strs(v["allow-host"]),
+    by: str(v.by),
+  });
+  if (!["127.0.0.1", "localhost", "::1"].includes(server.host)) {
+    c.io.err(`Warning: listening on ${server.host}; anyone who can reach this port and an allowed hostname can edit your questions.\n`);
+  }
+  c.io.onServer?.(server);
+  if (v.open) openBrowser(server.url);
+  return { json: { ok: true, url: server.url, dir }, pretty: `Askpad UI running at ${server.url}  (Ctrl+C to stop)` };
+}
+
+function openBrowser(url: string): void {
+  const [cmd, args] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
+  try {
+    spawn(cmd!, args as string[], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+  } catch {
+    /* best effort */
+  }
 }

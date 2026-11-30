@@ -64,7 +64,7 @@ export interface Config {
   prefix: string;
   categories: string[];
   useMainTree: boolean;
-  ui: { host: string; port: number; allowedHosts: string[] };
+  ui: { host: string; port: number; allowedHosts: string[]; /** author name for changes made in the UI */ by?: string };
 }
 
 export const DEFAULT_CONFIG: Config = {

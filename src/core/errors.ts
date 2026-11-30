@@ -8,7 +8,8 @@ export type ErrorCode =
   | "invalid"
   | "conflict"
   | "lock_timeout"
-  | "usage";
+  | "usage"
+  | "forbidden";
 
 export class AskpadError extends Error {
   constructor(

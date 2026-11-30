@@ -8,6 +8,7 @@ import { DIR_NAME } from "./paths.js";
 import { applyEvent, emptyState, parseLog, replay, type State } from "./replay.js";
 import {
   DEFAULT_CONFIG,
+  type Answer,
   type AskpadEvent,
   type Config,
   type Mode,
@@ -246,21 +247,21 @@ export class Store {
   }
 
   /** Answer each question with its recommended suggestion. Fails (writing nothing) if any has none. */
-  async acceptRecommended(ids: string[], by: string): Promise<Question[]> {
+  async acceptRecommended(ids: string[], by: string, skipped?: Skipped[]): Promise<Question[]> {
     return this.each(ids, (q) => {
       if (!q.recommended) throw new AskpadError("invalid", `${q.id} has no recommended suggestion.`);
       if (q.status === "applied") throw new AskpadError("conflict", `${q.id} is already applied; \`reopen\` it first.`);
       return [ev("answer", q.id, by, { selected: [q.recommended.key], other: null, note: q.answer?.note ?? null })];
-    });
+    }, false, skipped);
   }
 
-  async setStatus(ids: string[], status: "later" | "applied" | "open", by: string): Promise<Question[]> {
+  async setStatus(ids: string[], status: "later" | "applied" | "open", by: string, skipped?: Skipped[]): Promise<Question[]> {
     return this.each(ids, (q) => {
       if (status === "later" && q.status !== "open") throw new AskpadError("conflict", `${q.id} is ${q.status}; only open questions can be deferred.`);
       if (status === "applied" && q.status !== "answered") throw new AskpadError("conflict", `${q.id} is ${q.status}; only answered questions can be marked applied.`);
       if (status === "open" && q.status === "open") throw new AskpadError("conflict", `${q.id} is already open.`);
       return [ev("status", q.id, by, { status })];
-    });
+    }, false, skipped);
   }
 
   async rename(id: string, newId: string, by: string): Promise<Question> {
@@ -272,43 +273,95 @@ export class Store {
     return q!;
   }
 
-  async remove(ids: string[], by: string): Promise<Question[]> {
+  async remove(ids: string[], by: string, skipped?: Skipped[]): Promise<Question[]> {
     return this.each(ids, (q) => {
       if (q.deleted) throw new AskpadError("conflict", `${q.id} is already deleted.`);
       return [ev("delete", q.id, by)];
-    });
+    }, false, skipped);
   }
 
-  async restore(ids: string[], by: string): Promise<Question[]> {
+  async restore(ids: string[], by: string, skipped?: Skipped[]): Promise<Question[]> {
     return this.each(ids, (q) => {
       if (!q.deleted) throw new AskpadError("conflict", `${q.id} is not deleted.`);
       return [ev("restore", q.id, by)];
-    }, true);
+    }, true, skipped);
   }
 
-  /** Apply a per-question change to many ids atomically: all validate or none are written. */
+  /**
+   * Apply a per-question change to many ids atomically: all validate or none are written.
+   * With `skipped`, a question that fails validation (or is deleted) is skipped and reported instead.
+   */
   private async each(
     ids: string[],
     build: (q: Question, id: string, state: State) => AskpadEvent[],
     allowDeleted = false,
+    skipped?: Skipped[],
   ): Promise<Question[]> {
     if (ids.length === 0) throw new AskpadError("invalid", "No ids given.");
     const { state, result } = await this.mutate<string[]>((state) => {
       const seen = new Set<Question>();
+      const changed: string[] = [];
       const events: AskpadEvent[] = [];
       for (const id of ids) {
         const q = resolveQuestion(state, id);
         if (seen.has(q)) continue;
         seen.add(q);
-        if (q.deleted && !allowDeleted) throw new AskpadError("conflict", `${q.id} is deleted; \`restore\` it first.`);
-        events.push(...build(q, id, state));
+        try {
+          if (q.deleted && !allowDeleted) throw new AskpadError("conflict", `${q.id} is deleted; \`restore\` it first.`);
+          events.push(...build(q, id, state));
+          changed.push(q.id);
+        } catch (e) {
+          if (!skipped || !(e instanceof AskpadError)) throw e;
+          skipped.push({ id: q.id, reason: e.message });
+        }
       }
-      return { events, result: [...seen].map((q) => q.id) };
+      return { events, result: changed };
     });
     // A rename changes the id, so look results up through the (now updated) alias map.
     return result.map((id) => state.byId.get(id)!);
   }
+
+  /**
+   * Put questions back to an earlier answer and status (used for undo). Writes ordinary events,
+   * so the log stays append-only. Does not validate status transitions.
+   */
+  async revertTo(snapshots: Snapshot[], by: string): Promise<Question[]> {
+    if (!snapshots.length) throw new AskpadError("invalid", "No snapshots given.");
+    const { state, result } = await this.mutate<string[]>((state) => {
+      const events: AskpadEvent[] = [];
+      const ids: string[] = [];
+      for (const snap of snapshots) {
+        const q = resolveQuestion(state, snap.id);
+        ids.push(q.id);
+        if (!STATUS_SET.has(snap.status)) throw new AskpadError("invalid", `Bad status ${JSON.stringify(snap.status)}.`);
+        const want = snap.answer ?? null;
+        let status = q.status;
+        if (JSON.stringify(q.answer ?? null) !== JSON.stringify(want)) {
+          const a = want ?? { selected: [], other: null, note: null };
+          events.push(ev("answer", q.id, by, { selected: a.selected, other: a.other, note: a.note }));
+          if (a.selected.length || a.other) status = "answered";
+          else if (status === "answered") status = "open";
+        }
+        if (status !== snap.status) events.push(ev("status", q.id, by, { status: snap.status }));
+      }
+      return { events, result: ids };
+    });
+    return result.map((id) => state.byId.get(id)!);
+  }
 }
+
+export interface Skipped {
+  id: string;
+  reason: string;
+}
+
+export interface Snapshot {
+  id: string;
+  status: Question["status"];
+  answer: Answer | null;
+}
+
+const STATUS_SET = new Set<string>(["open", "later", "answered", "applied"]);
 
 // ---- helpers ----------------------------------------------------------------
 
