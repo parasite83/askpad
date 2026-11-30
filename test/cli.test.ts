@@ -29,6 +29,12 @@ const ids = (j: any): string[] => j.questions.map((q: any) => q.id);
 describe("cli", () => {
   beforeEach(async () => { await ok(["init"]); });
 
+  it("prints the package version", async () => {
+    const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+    const r = await run(["--version"]);
+    expect(r).toMatchObject({ code: 0, out: `${pkg.version}\n` });
+  });
+
   it("init is JSON and refuses to run twice", async () => {
     const r = await run(["init"]);
     expect(r.code).toBe(1);

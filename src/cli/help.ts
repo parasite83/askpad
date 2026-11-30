@@ -33,6 +33,7 @@ Statuses: open -> later | answered -> applied.  'reopen' returns any of them to 
 
 ${GLOBAL_FLAGS}
 
+'askpad --version' prints the installed version.
 Run 'askpad <command> --help' for flags, examples and the JSON shape.`;
 
 const QUESTION_SHAPE = `Question JSON:

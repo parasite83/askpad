@@ -132,6 +132,12 @@ export async function main(argv: string[], io: IO): Promise<number> {
       io.out(MAIN_HELP + "\n");
       return 0;
     }
+    if (name === "--version") {
+      // package.json is two levels up from both src/cli and dist/cli.
+      const pkg = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8")) as { version: string };
+      io.out(pkg.version + "\n");
+      return 0;
+    }
     if (name === "help") {
       const topic = rest.find((a) => !a.startsWith("-"));
       io.out(helpFor(topic) + "\n");

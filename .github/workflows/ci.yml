@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  # `npm install -g` from a git URL has broken before, so check the command in the README.
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install globally from a git URL
+        run: |
+          git branch -f ci-install HEAD
+          npm install -g --install-links "git+file://$GITHUB_WORKSPACE#ci-install"
+      - name: Smoke test the installed command
+        run: |
+          cd "$(mktemp -d)"
+          askpad --version
+          askpad init
+          askpad add "Does the install work?" --by ci
+          askpad ui --port 4317 &
+          trap 'kill $!' EXIT
+          page=$(curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:4317/)
+          asset=$(echo "$page" | grep -o '/assets/[^"]*\.js')
+          curl -fsS -o /dev/null "http://127.0.0.1:4317$asset"

@@ -17,6 +17,8 @@ Keep `--install-links`: without it, npm 10 leaves a global install from git poin
 
 Or from a clone: `npm install && npm install -g .`
 
+`askpad --version` shows which version you have.
+
 ## Quick start
 
 ```sh
