@@ -178,6 +178,17 @@ npm run build      # CLI and server to dist/, page to dist/ui/
 
 The design is in [docs/DESIGN.md](docs/DESIGN.md).
 
+### Releasing
+
+```sh
+npm version patch          # or minor: updates package.json, commits and tags
+git push --follow-tags
+```
+
+The tag starts the [publish workflow](.github/workflows/publish.yml), which checks the release and stages it on npm. It is public only after a maintainer approves it under **Staged Packages** on npmjs.com, with 2FA. Change the version in the README or docs first if they name one.
+
+One-time setup, on npmjs.com under the package's **Settings → Trusted publishing**: add a GitHub Actions publisher with user `parasite83`, repository `askpad` and workflow filename `publish.yml`, leaving only `npm stage publish` allowed. npm expires a new publisher that is not used successfully within 2 days, so add it just before a release.
+
 ## License
 
 [MIT](LICENSE)
