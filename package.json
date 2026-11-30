@@ -17,14 +17,18 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && vite build",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json",
     "test": "vitest run",
     "prepare": "npm run build"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "dompurify": "^3.5.0",
+    "marked": "^18.3.0",
+    "preact": "^11.2.0",
     "typescript": "^7.0.2",
+    "vite": "^8.4.0",
     "vitest": "^5.1.2"
   }
 }
