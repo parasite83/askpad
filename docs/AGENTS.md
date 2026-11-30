@@ -16,6 +16,7 @@ people would choose differently. Keep going on other work; do not block on the a
 - The title is the question. The context must make sense without opening other files.
 - Offer concrete suggestions; mark a recommendation if you have one (the human is never forced to take it).
 - Many questions at once: askpad add --json file.json  (or --json - with stdin).
+  Give each item an "id" slug (e.g. "auth-library") to get a readable id without renaming.
 
 ## At the start of work
   askpad list --status answered        # answered, not yet applied

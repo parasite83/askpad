@@ -52,7 +52,7 @@ export async function initStore(root: string, opts: { prefix?: string } = {}): P
 }
 
 /** Fields for `update`; null (or "") clears an optional field. */
-export interface UpdateFields extends Omit<Partial<QuestionInput>, "context" | "source" | "recommended"> {
+export interface UpdateFields extends Omit<Partial<QuestionInput>, "id" | "context" | "source" | "recommended"> {
   context?: string | null;
   source?: string | null;
   recommended?: QuestionInput["recommended"] | null;
@@ -187,14 +187,24 @@ export class Store {
     const list = Array.isArray(inputs) ? inputs : [inputs];
     const { state, result } = await this.mutate<string[]>((state, config) => {
       const used = new Set(state.byId.keys());
-      const events: AskpadEvent[] = [];
+      const where = (i: number) => (list.length > 1 ? `item ${i}: ` : "");
+      const items = list.map((input, i) => ({ data: normalizeInput(input, where(i)), id: undefined as string | undefined }));
+      // Reserve the chosen ids first, so a random one never takes them.
+      items.forEach((item, i) => {
+        const slug: unknown = list[i]!.id;
+        if (slug === undefined) return;
+        if (typeof slug !== "string" || !SLUG.test(slug)) {
+          throw new AskpadError("invalid", `${where(i)}invalid id ${JSON.stringify(slug)}: use letters, digits, '-' and '_'.`);
+        }
+        item.id = fullId(config.prefix, slug);
+        if (used.has(item.id)) throw new AskpadError("conflict", `${where(i)}${item.id} is already in use.`);
+        used.add(item.id);
+      });
       const ids: string[] = [];
-      list.forEach((input, i) => {
-        const data = normalizeInput(input, list.length > 1 ? `item ${i}: ` : "");
-        const id = newId(config.prefix, used);
+      const events = items.map(({ data, id = newId(config.prefix, used) }) => {
         used.add(id);
         ids.push(id);
-        events.push(ev("create", id, by, data as unknown as Record<string, unknown>));
+        return ev("create", id, by, data);
       });
       return { events, result: ids };
     });
@@ -382,6 +392,11 @@ function ev(op: AskpadEvent["op"], id: string, by: string, data?: Record<string,
   const e: AskpadEvent = { v: 1, op, id, at: new Date().toISOString(), by };
   if (data) e.data = data;
   return e;
+}
+
+/** "auth-library" -> "Q-auth-library"; a slug that already has the prefix is kept. */
+export function fullId(prefix: string, slug: string): string {
+  return slug.startsWith(`${prefix}-`) ? slug : `${prefix}-${slug}`;
 }
 
 function newId(prefix: string, used: Set<string>): string {

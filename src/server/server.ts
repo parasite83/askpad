@@ -1,6 +1,7 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
+import { createServer, get, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, watch, statSync, type FSWatcher } from "node:fs";
+import { existsSync, realpathSync, watch, statSync, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,13 @@ export interface RunningServer {
   host: string;
   port: number;
   close(): Promise<void>;
+}
+
+/** The port is taken by an Askpad server for this same project. */
+export class AlreadyRunningError extends AskpadError {
+  constructor(readonly url: string) {
+    super("conflict", `Askpad UI is already running at ${url}`);
+  }
 }
 
 const MAX_BODY = 1_000_000;
@@ -72,6 +80,13 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     for (const res of clients) res.write(": ping\n\n");
   }, 25_000);
 
+  const stopWatching = () => {
+    clearInterval(poll);
+    clearInterval(heartbeat);
+    clearTimeout(timer);
+    watcher?.close();
+  };
+
   const server: Server = createServer((req, res) => {
     handle(req, res).catch((e) => fail(res, e));
   });
@@ -102,6 +117,7 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
   }
 
   async function api(req: IncomingMessage, res: ServerResponse, method: string, path: string): Promise<void> {
+    if (method === "GET" && path === "/api/ping") return json(res, 200, { app: "askpad", project: projectId(opts.dir) });
     if (method === "GET" && path === "/api/state") return json(res, 200, await snapshot());
     if (method === "GET" && path === "/api/events") return sse(req, res);
 
@@ -222,24 +238,27 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
     res.end(body);
   }
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", (e: NodeJS.ErrnoException) => {
-      reject(e.code === "EADDRINUSE" ? new AskpadError("conflict", `Port ${wantPort} is already in use on ${host}. Try --port <other>.`) : e);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(wantPort, host, resolve);
     });
-    server.listen(wantPort, host, resolve);
-  });
+  } catch (e) {
+    stopWatching();
+    if ((e as NodeJS.ErrnoException).code !== "EADDRINUSE") throw e;
+    const holder = await ping(host, wantPort);
+    if (holder === projectId(opts.dir)) throw new AlreadyRunningError(urlFor(host, wantPort));
+    const who = holder ? " by Askpad for another project" : "";
+    throw new AskpadError("conflict", `Port ${wantPort} is already in use on ${host}${who}. Try --port <other>, or set ui.port in .askpad/config.json.`);
+  }
   const port = (server.address() as AddressInfo).port;
-  const shown = host === "0.0.0.0" || host === "::" ? "localhost" : host.includes(":") ? `[${host}]` : host;
 
   return {
-    url: `http://${shown}:${port}/`,
+    url: urlFor(host, port),
     host,
     port,
     async close() {
-      clearInterval(poll);
-      clearInterval(heartbeat);
-      clearTimeout(timer);
-      watcher?.close();
+      stopWatching();
       for (const res of clients) res.end();
       clients.clear();
       server.closeAllConnections();
@@ -260,6 +279,41 @@ function version(dir: string): string {
     }
   };
   return `${part("data.jsonl")}.${part("config.json")}`;
+}
+
+function urlFor(host: string, port: number): string {
+  const shown = host === "0.0.0.0" || host === "::" ? "localhost" : host.includes(":") ? `[${host}]` : host;
+  return `http://${shown}:${port}/`;
+}
+
+/** Tells two projects' servers apart without revealing the path. */
+function projectId(dir: string): string {
+  return createHash("sha256").update(realpathSync(dir)).digest("hex").slice(0, 16);
+}
+
+/** The project id of the Askpad server on this port, or null if there is none. */
+function ping(host: string, port: number): Promise<string | null> {
+  const target = host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "::1" : host.replace(/^\[|\]$/g, "");
+  return new Promise((resolve) => {
+    const req = get({ host: target, port, path: "/api/ping", timeout: 2000 }, (res) => {
+      let text = "";
+      res.on("data", (d) => {
+        text += d;
+        if (text.length > 1000) req.destroy();
+      });
+      res.on("end", () => {
+        try {
+          const body = JSON.parse(text) as { app?: unknown; project?: unknown };
+          resolve(body.app === "askpad" && typeof body.project === "string" ? body.project : null);
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+    req.on("close", () => setImmediate(resolve, null));
+  });
 }
 
 /** "Host" header value -> lowercase hostname without port. */

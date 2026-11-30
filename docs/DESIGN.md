@@ -50,7 +50,7 @@ Take the approach of pebble (`@markmdev/pebble`, https://github.com/markmdev/peb
 - timestamps and who made each change
 
 ### CLI (`askpad`)
-- init, add, list, show, update, answer, defer, apply, reopen, delete, restore, search, category (add/remove/rename), ui
+- init, add, list, show, update, answer, defer, apply, reopen, delete, restore, search, category (add/remove/rename), ui, setup vscode
 - Bulk: commands accept several IDs; a batch of questions can be added from JSON (file or stdin).
 - Filters on list and search: status, category, source, text.
 - JSON output by default, `--pretty` for people (as pebble does).
@@ -129,9 +129,10 @@ JSON by default, `--pretty` for humans; any command taking an ID takes several.
 
 | Command | Purpose |
 |---|---|
-| `init [--prefix Q]` | Create `.askpad/` |
+| `init [--prefix Q] [--vscode]` | Create `.askpad/` |
+| `setup vscode [--dry-run]` | Merge port forwarding and an auto-start task into the editor files; opt-in |
 | `add "title" [--context md] [-c cat]... [--source x] [-s "label::explanation"]... [--recommend a --reason ..] [--multi]` | Add one |
-| `add --json file\|-` | Add a batch from a JSON array |
+| `add --json file\|-` | Add a batch from a JSON array; items may set a readable `id` |
 | `list [--status ..] [-c ..] [--source ..] [-q text] [--all]` | List; filters combine |
 | `show <id>... [--history]` | Full detail / event log |
 | `search <text> [filters]` | Full-text over title, context, suggestions, answer, note |
@@ -140,7 +141,7 @@ JSON by default, `--pretty` for humans; any command taking an ID takes several.
 | `defer` / `apply` / `reopen` / `delete` / `restore <id>...` | Status changes |
 | `rename <id> <new-slug>` | Readable ID, e.g. `Q-auth-library` |
 | `category add\|remove\|rename` | Rename also updates questions using it |
-| `ui [--host] [--port] [--allow-host x] [--open]` | Start the web UI |
+| `ui [--host] [--port] [--allow-host x] [--open]` | Start the web UI; exits 0 if this project's server already holds the port |
 
 - Answered but not applied: `askpad list --status answered`.
 - Every command's `--help` lists flags, examples and JSON shapes; `askpad help agents` prints the full agent guide.
@@ -175,7 +176,8 @@ JSON by default, `--pretty` for humans; any command taking an ID takes several.
 
 ### Technical
 - TypeScript strict, Node 22, Vitest. Zero runtime deps; UI is Preact + Vite (dev deps), built into `dist/ui` and shipped in the package.
-- Layout: `src/core` (events, replay, lock, storage, queries), `src/cli`, `src/server`, `src/ui`.
+- Layout: `src/core` (events, replay, lock, storage, queries), `src/cli`, `src/server`, `src/setup` (editor files), `src/ui`.
+- Editor files are JSONC: edits splice the original text (own small parser, no dependency), never overwrite a different value, and find Askpad's own port entry by its `Askpad` label.
 - `npm i -g github:<me>/askpad` works via a `prepare` build; `npm publish` works as-is.
 - Docs: `README.md` (goal at the top, as above), `docs/AGENTS.md`, and a short CLAUDE.md snippet telling agents to add a question when they hit a decision they shouldn't guess, check `askpad list --status answered` at the start of work, and `askpad apply` after acting on an answer.
 

@@ -66,6 +66,35 @@ describe("cli", () => {
     expect((await run(["add", "--json", "-"], "{nope")).json.error.message).toMatch(/invalid JSON/);
   });
 
+  it("batch items can choose readable ids", async () => {
+    const j = await ok(["add", "--json", "-"], JSON.stringify([{ id: "auth-library", title: "A" }, { id: "Q-cache", title: "B" }, { title: "C" }]));
+    expect(ids(j).slice(0, 2)).toEqual(["Q-auth-library", "Q-cache"]);
+    expect(ids(j)[2]).toMatch(/^Q-[a-z2-7]{4}$/);
+    expect((await ok(["show", "Q-auth-library"])).questions[0].title).toBe("A");
+  });
+
+  it("a duplicate or invalid id fails the whole batch", async () => {
+    const add = (items: unknown[]) => run(["add", "--json", "-"], JSON.stringify(items));
+    const first = (await ok(["add", "--json", "-"], JSON.stringify({ id: "taken", title: "T" }))).questions[0].id;
+    await ok(["rename", first, "renamed"]);
+    const gone = (await ok(["add", "--json", "-"], JSON.stringify({ id: "gone", title: "G" }))).questions[0].id;
+    await ok(["delete", gone]);
+    const cases: Array<[unknown[], RegExp]> = [
+      [[{ title: "ok" }, { id: "x", title: "1" }, { id: "Q-x", title: "2" }], /item 2: Q-x is already in use/],
+      [[{ title: "ok" }, { id: "renamed", title: "1" }], /item 1: Q-renamed is already in use/],
+      [[{ title: "ok" }, { id: "taken", title: "old alias" }], /Q-taken is already in use/],
+      [[{ title: "ok" }, { id: "gone", title: "deleted" }], /Q-gone is already in use/],
+      [[{ title: "ok" }, { id: "has space", title: "1" }], /item 1: invalid id/],
+      [[{ title: "ok" }, { id: 7, title: "1" }], /item 1: invalid id/],
+    ];
+    for (const [items, message] of cases) {
+      const r = await add(items);
+      expect(r.code).toBe(1);
+      expect(r.json.error.message).toMatch(message);
+    }
+    expect((await ok(["list", "--all"])).count).toBe(1); // only Q-renamed; nothing from the failed batches
+  });
+
   it("answer -> list answered -> apply flow, with bulk ids", async () => {
     const a = (await ok(["add", "One", "-s", "x", "-s", "y", "--recommend", "b"])).questions[0].id;
     const b = (await ok(["add", "Two", "-s", "x"])).questions[0].id;

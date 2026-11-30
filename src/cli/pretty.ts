@@ -1,4 +1,5 @@
 import type { Question } from "../core/index.js";
+import type { SetupResult } from "../setup/vscode.js";
 
 const MARK: Record<string, string> = { open: "○", later: "◔", answered: "●", applied: "✓" };
 
@@ -31,4 +32,21 @@ export function detail(q: Question): string {
 
 function indent(s: string): string {
   return s.split("\n").map((l) => "  " + l).join("\n");
+}
+
+export function setupReport(r: SetupResult): string {
+  const out = [r.dryRun ? `Dry run for port ${r.port}: nothing was written.` : `VS Code setup for port ${r.port}`];
+  const would = (s: string) => (r.dryRun && (s === "created" || s === "updated") ? `would be ${s}` : s);
+  for (const f of r.files) {
+    out.push("", `${f.file}: ${would(f.status)}${f.reason ? ` (${f.reason})` : ""}`);
+    for (const c of f.changes) {
+      const from = c.from === undefined ? "" : ` (was ${JSON.stringify(c.from)})`;
+      out.push(`  ${c.action === "add" ? "+" : "~"} ${c.setting} = ${JSON.stringify(c.value)}${from}`);
+    }
+    for (const s of f.skipped) {
+      const values = s.current === undefined ? "" : `: is ${JSON.stringify(s.current)}${s.wanted === undefined ? "" : `, Askpad wants ${JSON.stringify(s.wanted)}`}`;
+      out.push(`  ! ${s.setting} left alone, ${s.reason}${values}`);
+    }
+  }
+  return out.join("\n");
 }

@@ -1,4 +1,5 @@
 import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -223,21 +224,56 @@ describe("live updates", () => {
 });
 
 describe("askpad ui command", () => {
-  it("starts the server and prints the url; reports a busy port", async () => {
+  it("starts the server and prints the url; a second start says it is already running", async () => {
     let out = "", err = "", handle: RunningServer | undefined;
     const io = { cwd: root, readStdin: async () => "", out: (s: string) => (out += s), err: (s: string) => (err += s), onServer: (s: RunningServer) => (handle = s) };
     expect(await main(["ui", "--port", "0"], io)).toBe(0);
     try {
       expect(JSON.parse(out).url).toBe(handle!.url);
       expect((await call("GET", "/api/state", { port: handle!.port })).status).toBe(200);
-      let err2 = "";
-      const code = await main(["ui", "--port", String(handle!.port)], { ...io, out: () => {}, err: (s) => (err2 += s), onServer: undefined });
-      expect(code).toBe(1);
-      expect(JSON.parse(err2).error.message).toMatch(/already in use/);
+      let out2 = "";
+      const second = { ...io, out: (s: string) => (out2 += s), onServer: () => expect.unreachable("a second server started") };
+      expect(await main(["ui", "--port", String(handle!.port)], second)).toBe(0);
+      expect(JSON.parse(out2)).toMatchObject({ ok: true, alreadyRunning: true, url: handle!.url });
+      // Binding all interfaces over a loopback server is the same situation.
+      out2 = "";
+      expect(await main(["ui", "--port", String(handle!.port), "--host", "0.0.0.0", "--pretty"], second)).toBe(0);
+      expect(out2).toMatch(/already running at http:\/\/localhost:/);
       expect(await main(["ui", "--port", "abc"], { ...io, err: () => {} })).toBe(2);
     } finally {
       await handle!.close();
     }
     expect(err).toBe("");
+  });
+
+  const startAt = async (port: number) => {
+    let err = "";
+    const code = await main(["ui", "--port", String(port)], { cwd: root, readStdin: async () => "", out: () => {}, err: (s) => (err += s) });
+    return { code, message: JSON.parse(err).error.message as string };
+  };
+
+  it("fails when the port belongs to another project's server", async () => {
+    const other = await mkdtemp(join(tmpdir(), "askpad-other-"));
+    const running = await startServer({ dir: await initStore(other), port: 0, uiDir });
+    try {
+      const r = await startAt(running.port);
+      expect(r.code).toBe(1);
+      expect(r.message).toMatch(/already in use .* by Askpad for another project/);
+    } finally {
+      await running.close();
+    }
+  });
+
+  it("fails when the port belongs to something else", async () => {
+    const stranger = http.createServer((_req, res) => res.end("hello"));
+    await new Promise<void>((r) => stranger.listen(0, "127.0.0.1", r));
+    try {
+      const r = await startAt((stranger.address() as AddressInfo).port);
+      expect(r.code).toBe(1);
+      expect(r.message).toMatch(/already in use/);
+      expect(r.message).not.toMatch(/Askpad for/);
+    } finally {
+      stranger.close();
+    }
   });
 });

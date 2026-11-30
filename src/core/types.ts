@@ -20,6 +20,8 @@ export interface Answer {
 
 /** Fields supplied when creating a question. */
 export interface QuestionInput {
+  /** Readable slug for the id, e.g. "auth-library". Random if omitted. */
+  id?: string;
   title: string;
   context?: string;
   categories?: string[];

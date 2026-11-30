@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import {
   AskpadError,
   Store,
   filterQuestions,
   findAskpadDir,
+  fullId,
   initStore,
   resolveActor,
   resolveQuestion,
@@ -15,9 +17,10 @@ import {
   type QuestionInput,
   type Status,
 } from "../core/index.js";
-import { startServer, type RunningServer } from "../server/index.js";
+import { AlreadyRunningError, startServer, type RunningServer } from "../server/index.js";
+import { setupVscode, type SetupResult } from "../setup/vscode.js";
 import { AGENT_GUIDE, COMMAND_HELP, MAIN_HELP } from "./help.js";
-import { detail, line } from "./pretty.js";
+import { detail, line, setupReport } from "./pretty.js";
 
 export interface IO {
   cwd: string;
@@ -57,7 +60,8 @@ const FILTER_OPTS: Opts = {
 const SUGGEST_OPT: Opts = { suggest: { type: "string", short: "s", multiple: true } };
 
 const COMMANDS: Record<string, { opts: Opts; run: (c: Ctx) => Promise<Output> }> = {
-  init: { opts: { prefix: { type: "string" } }, run: cmdInit },
+  init: { opts: { prefix: { type: "string" }, vscode: { type: "boolean" }, "dry-run": { type: "boolean" } }, run: cmdInit },
+  setup: { opts: { "dry-run": { type: "boolean" } }, run: cmdSetup },
   add: {
     opts: {
       context: { type: "string" },
@@ -201,8 +205,22 @@ const list = (qs: Question[]): Output => ({
 // ---- commands ---------------------------------------------------------------
 
 async function cmdInit(c: Ctx): Promise<Output> {
+  if (c.args.length) throw usage("'init' takes no positional arguments.");
+  if (c.values["dry-run"]) throw usage("'init' has no --dry-run; use 'askpad setup vscode --dry-run' after init.");
   const dir = await initStore(c.io.cwd, { prefix: str(c.values.prefix) });
-  return { json: { ok: true, dir }, pretty: `Created ${dir}\nCommit .askpad/ and .gitattributes so questions travel with the code.` };
+  const created = `Created ${dir}\nCommit .askpad/ and .gitattributes so questions travel with the code.`;
+  if (!c.values.vscode) return { json: { ok: true, dir }, pretty: created };
+  const vscode = await setupVscode(c.io.cwd, (await new Store(dir).readConfig()).ui.port);
+  return { json: { ok: true, dir, vscode }, pretty: `${created}\n\n${setupReport(vscode)}` };
+}
+
+async function cmdSetup(c: Ctx): Promise<Output> {
+  if (c.args.length !== 1 || c.args[0] !== "vscode") throw usage("Usage: askpad setup vscode [--dry-run]");
+  // Editor files belong to the tree you are in; the port comes from the config the server will use.
+  const root = dirname(findAskpadDir(c.io.cwd, { local: true }));
+  const { ui } = await c.store().readConfig();
+  const result: SetupResult = await setupVscode(root, ui.port, { dryRun: Boolean(c.values["dry-run"]) });
+  return { json: { ok: true, ...result }, pretty: setupReport(result) };
 }
 
 function parseSuggest(items: string[]): Array<{ label: string; explanation?: string }> {
@@ -365,9 +383,7 @@ async function cmdRename(c: Ctx): Promise<Output> {
   if (c.args.length !== 2) throw usage("Usage: askpad rename <id> <new-slug>");
   const store = c.store();
   const { prefix } = await store.readConfig();
-  const slug = c.args[1]!;
-  const newId = slug.startsWith(`${prefix}-`) ? slug : `${prefix}-${slug}`;
-  return list([await store.rename(c.args[0]!, newId, c.by())]);
+  return list([await store.rename(c.args[0]!, fullId(prefix, c.args[1]!), c.by())]);
 }
 
 async function cmdCategory(c: Ctx): Promise<Output> {
@@ -394,13 +410,20 @@ async function cmdUi(c: Ctx): Promise<Output> {
   const port = str(v.port);
   if (port !== undefined && !/^\d{1,5}$/.test(port)) throw usage(`Invalid --port ${JSON.stringify(port)}.`);
   const dir = c.store().dir;
-  const server = await startServer({
-    dir,
-    host: str(v.host),
-    port: port === undefined ? undefined : Number(port),
-    allowedHosts: strs(v["allow-host"]),
-    by: str(v.by),
-  });
+  let server: RunningServer;
+  try {
+    server = await startServer({
+      dir,
+      host: str(v.host),
+      port: port === undefined ? undefined : Number(port),
+      allowedHosts: strs(v["allow-host"]),
+      by: str(v.by),
+    });
+  } catch (e) {
+    if (!(e instanceof AlreadyRunningError)) throw e;
+    if (v.open) openBrowser(e.url);
+    return { json: { ok: true, alreadyRunning: true, url: e.url, dir }, pretty: `Askpad UI is already running at ${e.url}` };
+  }
   if (!["127.0.0.1", "localhost", "::1"].includes(server.host)) {
     c.io.err(`Warning: listening on ${server.host}; anyone who can reach this port and an allowed hostname can edit your questions.\n`);
   }

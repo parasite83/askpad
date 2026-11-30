@@ -10,8 +10,10 @@ Node 22 or newer. No runtime dependencies, no database, no accounts.
 Askpad is not on npm yet. Install it from its git repository:
 
 ```sh
-npm install -g --install-links github:parasite83/askpad
+npm install -g --install-links github:parasite83/askpad#v0.2.0
 ```
+
+Leave off `#v0.2.0` to get the latest commit. For one project only: `npm install -D github:parasite83/askpad#v0.2.0`.
 
 Keep `--install-links`: without it, npm 10 leaves a global install from git pointing at a temporary folder, and the `askpad` command is missing.
 
@@ -34,6 +36,57 @@ askpad apply <id>                  # after acting on the answer
 
 Commit the `.askpad/` folder.
 
+## VS Code
+
+```sh
+askpad setup vscode --dry-run   # show the changes
+askpad setup vscode             # or, in a new project: askpad init --vscode
+```
+
+This makes the page reachable and started for you, locally, over Remote-SSH or in a dev container. Editor files are only changed when you run one of these commands. Reload the VS Code window afterwards.
+
+| File | What is added |
+|---|---|
+| `.vscode/settings.json` | `remote.autoForwardPorts: true`, `remote.autoForwardPortsSource: "process"`, and a `remote.portsAttributes` entry for the port (label `Askpad`, `onAutoForward: "notify"`) |
+| `.vscode/tasks.json` | An `Askpad UI` background task that runs `askpad ui` when the folder is opened |
+| `.devcontainer/devcontainer.json` | The port in `forwardPorts` and a label in `portsAttributes`. Only if the file exists |
+
+- The port is `ui.port` in `.askpad/config.json`. After changing it, run the command again: Askpad's own entries (those labelled `Askpad`) move to the new port.
+- Comments, formatting and other entries are kept. A setting that already has a different value is reported and left alone. Running the command twice changes nothing.
+- The files go next to `.askpad/`, so open that folder in VS Code.
+
+### Automatic tasks
+
+VS Code runs the task only in a trusted folder, and only if you allow automatic tasks. It asks once; choose **Allow**, or later run **Tasks: Manage Automatic Tasks**. Either one changes your user setting `task.allowAutomaticTasks`, which applies to every trusted folder and cannot be set by a project.
+
+The task runs `npx --offline --no askpad ui --pretty`, which uses the project's own `askpad` dependency if there is one and the global install otherwise, and never downloads anything. `npx` must be on the `PATH` that VS Code tasks see. If the server is already running for this project, the task says so and ends.
+
+### Port forwarding
+
+Forwarding applies when VS Code is connected to another machine or a container; in a local window, open `http://127.0.0.1:4317/` directly.
+
+- The `remote.*` settings work in the project's `.vscode/settings.json`. VS Code registers them without a narrower scope, so its default (user or workspace) applies.
+- `remote.autoForwardPortsSource: "process"` finds listening ports by watching processes, so it also sees a server that an agent started outside a VS Code terminal. VS Code supports this only when the remote side is Linux; on macOS and Windows remotes it reads terminal output instead, so use the task, or add the port in the **Ports** view.
+- Setting the source explicitly also turns off VS Code's switch to `hybrid` after 20 automatically forwarded ports.
+- If port 4317 is taken on your own computer, VS Code forwards to another local port; the **Ports** view shows which.
+
+Checked on 2026-11-30 against the VS Code [port setting registrations](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/remote/common/remote.contribution.ts), [process detection](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/api/node/extHostTunnelService.ts) and [automatic tasks](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/tasks/browser/runAutomaticTasks.ts) source, and the [dev container reference](https://containers.dev/implementors/json_reference/).
+
+### Dev containers
+
+- With `forwardPorts` (or VS Code's automatic forwarding) the server's default `127.0.0.1:4317` is enough: forwarded connections look local to the server. Rebuild the container after changing `devcontainer.json`.
+- If you publish the port with Docker instead (`appPort`, `-p`, or `ports` in Compose), the server must listen on all interfaces: set `ui.host` to `"0.0.0.0"` or run `askpad ui --host 0.0.0.0`. Read the warning under [Reaching it from another machine](#reaching-it-from-another-machine) first. `askpad setup vscode` does not change the bind address.
+- `askpad` must be installed inside the container, for example as a project dependency or with `postCreateCommand`.
+
+### Without VS Code: SSH
+
+Forward the port in `~/.ssh/config` on your own computer, then open `http://127.0.0.1:4317/`:
+
+```
+Host mybox
+  LocalForward 4317 127.0.0.1:4317
+```
+
 ## Tell your agents
 
 Paste this into your project's `CLAUDE.md` (or `AGENTS.md`):
@@ -52,8 +105,9 @@ The full guide is also in [docs/AGENTS.md](docs/AGENTS.md).
 
 | Command | Purpose |
 |---|---|
-| `init [--prefix Q]` | Create `.askpad/` |
-| `add "title" [options]`, `add --json file\|-` | Add one question, or a batch |
+| `init [--prefix Q] [--vscode]` | Create `.askpad/` |
+| `setup vscode [--dry-run]` | [VS Code port forwarding and auto-start](#vs-code) |
+| `add "title" [options]`, `add --json file\|-` | Add one question, or a batch (items may set a readable `id`) |
 | `list`, `search <text>` | Find questions; filter by status, category, source and text |
 | `show <id>... [--history]` | Full detail and event log |
 | `update <id>...` | Edit fields |
@@ -84,7 +138,7 @@ By default the server listens on `127.0.0.1` only. It has **no login**: anyone w
 # Tailscale
 askpad ui --host 0.0.0.0 --allow-host mybox.tailnet.ts.net
 
-# Dev container with a forwarded port
+# Container with a port published by Docker (VS Code forwarding does not need this)
 askpad ui --host 0.0.0.0
 ```
 

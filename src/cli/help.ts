@@ -9,7 +9,8 @@ export const MAIN_HELP = `askpad — open questions between you and your AI agen
 Usage: askpad <command> [options]
 
 Commands:
-  init                      Create .askpad/ in the current folder
+  init                      Create .askpad/ in the current folder (--vscode: also set up VS Code)
+  setup vscode              Set up VS Code port forwarding and auto-start (--dry-run)
   add <title>               Add a question (or a batch with --json)
   list                      List questions (filters: --status -c --source -q)
   show <id>...              Full detail of one or more questions (--history for the event log)
@@ -48,13 +49,33 @@ const QUESTION_SHAPE = `Question JSON:
   (context, source, recommended, answer are omitted when empty)`;
 
 export const COMMAND_HELP: Record<string, string> = {
-  init: `askpad init [--prefix Q]
+  init: `askpad init [--prefix Q] [--vscode]
 
 Create .askpad/ (config.json, data.jsonl, .gitignore) here and add
 '.askpad/data.jsonl merge=union' to .gitattributes. Commit the folder.
 Other commands find .askpad/ from any subfolder.
 
-Output: {"ok":true,"dir":"/abs/path/.askpad"}`,
+  --vscode   Also run 'askpad setup vscode'. Without it, no editor files are touched.
+
+Output: {"ok":true,"dir":"/abs/path/.askpad"}   with --vscode also "vscode":{root,port,dryRun,files}`,
+
+  setup: `askpad setup vscode [--dry-run]
+
+Set up VS Code (also over Remote-SSH or in a dev container) for the web page, using
+ui.port from .askpad/config.json:
+  .vscode/settings.json             auto-forward the port, labelled "Askpad"
+  .vscode/tasks.json                an "Askpad UI" task that runs when the folder is opened
+  .devcontainer/devcontainer.json   forwardPorts and a label (only if the file exists)
+
+Comments, formatting and other entries are kept. A setting that already has a different value
+is reported, not changed. Safe to run again, for example after changing ui.port.
+  --dry-run   Show the changes without writing
+
+Output: {"ok":true,"root":"/abs/path","port":4317,"dryRun":false,"files":[
+  {"file":".vscode/settings.json","status":"created|updated|unchanged|skipped",
+   "changes":[{"setting","action":"add|update","value","from"?}],
+   "skipped":[{"setting","reason","current"?,"wanted"?}], "reason"?}]}
+A file is "skipped" when nothing was written but something needs your attention or it is absent.`,
 
   add: `askpad add <title> [options]
 askpad add --json <file|->
@@ -76,8 +97,10 @@ Examples:
     -s "Lucia::lighter, no adapter lock-in" -s "Auth.js" --recommend a --reason "fewer moving parts"
   echo '[{"title":"Use Redis?","suggestions":[{"label":"Yes"},{"label":"No"}]}]' | askpad add --json -
 
-Batch item fields: title (required), context, categories[], source, mode ("single"|"multiple"),
-suggestions[{key?,label,explanation?}], recommended{key,reason?}. A batch is all-or-nothing.
+Batch item fields: title (required), id (readable slug: "auth-library" becomes Q-auth-library),
+context, categories[], source, mode ("single"|"multiple"),
+suggestions[{key?,label,explanation?}], recommended{key,reason?}. A batch is all-or-nothing;
+an id that is already in use (or used twice) fails it.
 
 Output: {"questions":[Question…]}
 
@@ -175,7 +198,11 @@ Output: {"categories":["…"],"changed":["Q-…"]}   ('add' returns just categor
 Start the local web UI (default http://127.0.0.1:4317). Settings default to config.json "ui".
   --allow-host   Extra Host header to accept (repeatable), e.g. for Tailscale:
                  askpad ui --host 0.0.0.0 --allow-host mybox.tailnet.ts.net
-  --open         Open the browser`,
+  --open         Open the browser
+
+If this project's server is already running on that port, says so and exits with code 0
+(JSON: "alreadyRunning":true).
+The running server keeps its own settings; to change --host or --allow-host, stop it first.`,
 };
 
 export const AGENT_GUIDE = `# Using askpad (agent guide)
@@ -196,6 +223,7 @@ people would choose differently. Keep going on other work; do not block on the a
 - The title is the question. The context must make sense without opening other files.
 - Offer concrete suggestions; mark a recommendation if you have one (the human is never forced to take it).
 - Many questions at once: askpad add --json file.json  (or --json - with stdin).
+  Give each item an "id" slug (e.g. "auth-library") to get a readable id without renaming.
 
 ## At the start of work
   askpad list --status answered        # answered, not yet applied
