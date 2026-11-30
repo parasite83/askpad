@@ -1,6 +1,6 @@
 {
   "name": "askpad",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Keeps track of the open questions between you and your AI agents — and their answers — in one organized place.",
   "license": "MIT",
   "repository": {
