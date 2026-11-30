@@ -1,0 +1,30 @@
+{
+  "name": "askpad",
+  "version": "0.1.0",
+  "description": "Keeps track of the open questions between you and your AI agents — and their answers — in one organized place.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "askpad": "dist/cli/index.js"
+  },
+  "files": [
+    "dist",
+    "docs/AGENTS.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,367 @@
+import { randomInt } from "node:crypto";
+import { closeSync, fsyncSync, openSync, readSync, fstatSync, writeSync } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { AskpadError } from "./errors.js";
+import { withLock } from "./lock.js";
+import { DIR_NAME } from "./paths.js";
+import { applyEvent, emptyState, parseLog, replay, type State } from "./replay.js";
+import {
+  DEFAULT_CONFIG,
+  type AskpadEvent,
+  type Config,
+  type Mode,
+  type Question,
+  type QuestionInput,
+  type Suggestion,
+} from "./types.js";
+
+const ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+const SLUG = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/** Create .askpad/ in `root`. Returns the .askpad path. */
+export async function initStore(root: string, opts: { prefix?: string } = {}): Promise<string> {
+  const dir = join(root, DIR_NAME);
+  try {
+    await readFile(join(dir, "config.json"));
+    throw new AskpadError("already_initialized", `${dir} already exists.`);
+  } catch (e) {
+    if (e instanceof AskpadError) throw e;
+  }
+  const prefix = opts.prefix ?? DEFAULT_CONFIG.prefix;
+  if (!SLUG.test(prefix)) throw new AskpadError("invalid", `Invalid prefix ${JSON.stringify(prefix)}.`);
+  await mkdir(dir, { recursive: true });
+  const config: Config = { ...DEFAULT_CONFIG, prefix };
+  await writeFile(join(dir, "config.json"), JSON.stringify(config, null, 2) + "\n");
+  await writeFile(join(dir, "data.jsonl"), "", { flag: "a" });
+  await writeFile(join(dir, ".gitignore"), "data.lock\n");
+  // Union merge: appends from two branches combine instead of conflicting.
+  const attrs = join(root, ".gitattributes");
+  const line = `${DIR_NAME}/data.jsonl merge=union`;
+  let existing = "";
+  try {
+    existing = await readFile(attrs, "utf8");
+  } catch {
+    /* none yet */
+  }
+  if (!existing.split("\n").some((l) => l.trim() === line)) {
+    await writeFile(attrs, existing + (existing && !existing.endsWith("\n") ? "\n" : "") + line + "\n");
+  }
+  return dir;
+}
+
+/** Fields for `update`; null (or "") clears an optional field. */
+export interface UpdateFields extends Omit<Partial<QuestionInput>, "context" | "source" | "recommended"> {
+  context?: string | null;
+  source?: string | null;
+  recommended?: QuestionInput["recommended"] | null;
+}
+
+export type Mutation = AskpadEvent[] | AskpadEvent | null;
+
+export class Store {
+  readonly dataPath: string;
+  readonly lockPath: string;
+  readonly configPath: string;
+
+  constructor(readonly dir: string) {
+    this.dataPath = join(dir, "data.jsonl");
+    this.lockPath = join(dir, "data.lock");
+    this.configPath = join(dir, "config.json");
+  }
+
+  async readConfig(): Promise<Config> {
+    let raw: string;
+    try {
+      raw = await readFile(this.configPath, "utf8");
+    } catch {
+      throw new AskpadError("not_initialized", `Missing ${this.configPath}. Run \`askpad init\`.`);
+    }
+    try {
+      const c = JSON.parse(raw) as Partial<Config>;
+      return { ...DEFAULT_CONFIG, ...c, ui: { ...DEFAULT_CONFIG.ui, ...(c.ui ?? {}) } };
+    } catch (e) {
+      throw new AskpadError("invalid", `config.json: invalid JSON (${(e as Error).message})`);
+    }
+  }
+
+  /** Replace config.json atomically, under the same lock as data writes. */
+  async writeConfig(update: (c: Config) => Config | void): Promise<Config> {
+    return withLock(this.lockPath, async () => {
+      const cfg = await this.readConfig();
+      const next = update(cfg) ?? cfg;
+      const tmp = this.configPath + `.${process.pid}.tmp`;
+      await writeFile(tmp, JSON.stringify(next, null, 2) + "\n");
+      await rename(tmp, this.configPath);
+      return next;
+    });
+  }
+
+  async events(): Promise<AskpadEvent[]> {
+    let text = "";
+    try {
+      text = await readFile(this.dataPath, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    return parseLog(text);
+  }
+
+  async load(): Promise<State> {
+    return replay(await this.events());
+  }
+
+  /**
+   * Read-validate-append under the lock. `fn` sees current state and returns the events to append
+   * (it may throw AskpadError to reject). Events are written in one write call and fsynced.
+   */
+  async mutate<T = void>(fn: (state: State, config: Config) => { events: Mutation; result?: T }): Promise<{ events: AskpadEvent[]; state: State; result: T }> {
+    return withLock(this.lockPath, async () => {
+      const config = await this.readConfig();
+      const state = replay(await this.events());
+      const out = fn(state, config);
+      const events = out.events === null ? [] : Array.isArray(out.events) ? out.events : [out.events];
+      if (events.length) {
+        appendLines(this.dataPath, events.map((e) => JSON.stringify(e)));
+        for (const e of events) applyEvent(state, e);
+      }
+      return { events, state, result: out.result as T };
+    });
+  }
+
+  // ---- operations ----------------------------------------------------------
+
+  async create(inputs: QuestionInput | QuestionInput[], by: string): Promise<Question[]> {
+    const list = Array.isArray(inputs) ? inputs : [inputs];
+    const { state, result } = await this.mutate<string[]>((state, config) => {
+      const used = new Set(state.byId.keys());
+      const events: AskpadEvent[] = [];
+      const ids: string[] = [];
+      list.forEach((input, i) => {
+        const data = normalizeInput(input, list.length > 1 ? `item ${i}: ` : "");
+        const id = newId(config.prefix, used);
+        used.add(id);
+        ids.push(id);
+        events.push(ev("create", id, by, data as unknown as Record<string, unknown>));
+      });
+      return { events, result: ids };
+    });
+    return result.map((id) => state.byId.get(id)!);
+  }
+
+  async update(ids: string[], fields: UpdateFields, by: string): Promise<Question[]> {
+    return this.each(ids, (q, id) => {
+      const data: Record<string, unknown> = {};
+      const f = fields as Record<string, unknown>;
+      if (f.title !== undefined) data.title = requireText(f.title, "title");
+      if ("context" in f) data.context = f.context === null || f.context === "" ? null : requireText(f.context, "context");
+      if ("source" in f) data.source = f.source === null || f.source === "" ? null : requireText(f.source, "source");
+      if (f.categories !== undefined) data.categories = normalizeCategories(f.categories);
+      if (f.mode !== undefined) data.mode = normalizeMode(f.mode);
+      if (f.suggestions !== undefined) data.suggestions = normalizeSuggestions(f.suggestions as QuestionInput["suggestions"]);
+      if ("recommended" in f) data.recommended = f.recommended ?? null;
+      const suggestions = (data.suggestions as Suggestion[] | undefined) ?? q.suggestions;
+      const rec = "recommended" in data ? (data.recommended as { key: string } | null) : q.recommended;
+      if (rec && !suggestions.some((s) => s.key === rec.key)) {
+        throw new AskpadError("invalid", `${id}: recommended key ${JSON.stringify(rec.key)} is not one of the suggestions.`);
+      }
+      if (Object.keys(data).length === 0) throw new AskpadError("invalid", "Nothing to update.");
+      return [ev("update", q.id, by, data)];
+    });
+  }
+
+  async answer(ids: string[], a: { selected?: string[]; other?: string | null; note?: string | null }, by: string): Promise<Question[]> {
+    return this.each(ids, (q) => {
+      if (q.status === "applied") throw new AskpadError("conflict", `${q.id} is already applied; \`reopen\` it before changing the answer.`);
+      const selected = [...new Set(a.selected ?? [])];
+      const other = a.other?.trim() ? a.other.trim() : null;
+      for (const k of selected) {
+        if (!q.suggestions.some((s) => s.key === k)) {
+          throw new AskpadError("invalid", `${q.id}: unknown suggestion ${JSON.stringify(k)}. Valid: ${q.suggestions.map((s) => s.key).join(", ") || "(none)"}.`);
+        }
+      }
+      if (q.mode === "single" && selected.length + (other ? 1 : 0) > 1) {
+        throw new AskpadError("invalid", `${q.id} is single-choice: give one suggestion or an 'other' text, not several.`);
+      }
+      const note = a.note === undefined ? (q.answer?.note ?? null) : a.note?.trim() ? a.note.trim() : null;
+      return [ev("answer", q.id, by, { selected, other, note })];
+    });
+  }
+
+  async setStatus(ids: string[], status: "later" | "applied" | "open", by: string): Promise<Question[]> {
+    return this.each(ids, (q) => {
+      if (status === "later" && q.status !== "open") throw new AskpadError("conflict", `${q.id} is ${q.status}; only open questions can be deferred.`);
+      if (status === "applied" && q.status !== "answered") throw new AskpadError("conflict", `${q.id} is ${q.status}; only answered questions can be marked applied.`);
+      if (status === "open" && q.status === "open") throw new AskpadError("conflict", `${q.id} is already open.`);
+      return [ev("status", q.id, by, { status })];
+    });
+  }
+
+  async rename(id: string, newId: string, by: string): Promise<Question> {
+    const [q] = await this.each([id], (q, _id, state) => {
+      if (!SLUG.test(newId)) throw new AskpadError("invalid", `Invalid id ${JSON.stringify(newId)}: use letters, digits, '-' and '_'.`);
+      if (state.byId.has(newId)) throw new AskpadError("conflict", `${newId} is already in use.`);
+      return [ev("rename", q.id, by, { to: newId })];
+    });
+    return q!;
+  }
+
+  async remove(ids: string[], by: string): Promise<Question[]> {
+    return this.each(ids, (q) => {
+      if (q.deleted) throw new AskpadError("conflict", `${q.id} is already deleted.`);
+      return [ev("delete", q.id, by)];
+    });
+  }
+
+  async restore(ids: string[], by: string): Promise<Question[]> {
+    return this.each(ids, (q) => {
+      if (!q.deleted) throw new AskpadError("conflict", `${q.id} is not deleted.`);
+      return [ev("restore", q.id, by)];
+    }, true);
+  }
+
+  /** Apply a per-question change to many ids atomically: all validate or none are written. */
+  private async each(
+    ids: string[],
+    build: (q: Question, id: string, state: State) => AskpadEvent[],
+    allowDeleted = false,
+  ): Promise<Question[]> {
+    if (ids.length === 0) throw new AskpadError("invalid", "No ids given.");
+    const { state, result } = await this.mutate<string[]>((state) => {
+      const seen = new Set<Question>();
+      const events: AskpadEvent[] = [];
+      for (const id of ids) {
+        const q = resolveQuestion(state, id);
+        if (seen.has(q)) continue;
+        seen.add(q);
+        if (q.deleted && !allowDeleted) throw new AskpadError("conflict", `${q.id} is deleted; \`restore\` it first.`);
+        events.push(...build(q, id, state));
+      }
+      return { events, result: [...seen].map((q) => q.id) };
+    });
+    // A rename changes the id, so look results up through the (now updated) alias map.
+    return result.map((id) => state.byId.get(id)!);
+  }
+}
+
+// ---- helpers ----------------------------------------------------------------
+
+/** Find a question by id, alias, or unique prefix (case-insensitive for prefixes). */
+export function resolveQuestion(state: State, id: string): Question {
+  const exact = state.byId.get(id);
+  if (exact) return exact;
+  const lower = id.toLowerCase();
+  const matches = new Set<Question>();
+  for (const [key, q] of state.byId) if (key.toLowerCase().startsWith(lower)) matches.add(q);
+  if (matches.size === 1) return [...matches][0]!;
+  if (matches.size === 0) throw new AskpadError("not_found", `No question matches ${JSON.stringify(id)}.`);
+  const names = [...matches].slice(0, 6).map((q) => q.id).join(", ");
+  throw new AskpadError("ambiguous_id", `${JSON.stringify(id)} matches ${matches.size} questions (${names}${matches.size > 6 ? ", ..." : ""}). Use more characters.`);
+}
+
+function ev(op: AskpadEvent["op"], id: string, by: string, data?: Record<string, unknown>): AskpadEvent {
+  const e: AskpadEvent = { v: 1, op, id, at: new Date().toISOString(), by };
+  if (data) e.data = data;
+  return e;
+}
+
+function newId(prefix: string, used: Set<string>): string {
+  for (let i = 0; i < 1000; i++) {
+    let s = "";
+    for (let j = 0; j < 4; j++) s += ALPHABET[randomInt(ALPHABET.length)];
+    const id = `${prefix}-${s}`;
+    if (!used.has(id)) return id;
+  }
+  throw new AskpadError("conflict", "Could not generate a unique id.");
+}
+
+function requireText(v: unknown, field: string): string {
+  if (typeof v !== "string" || v.trim() === "") throw new AskpadError("invalid", `${field} must be a non-empty string.`);
+  return v.trim();
+}
+
+function normalizeCategories(v: unknown): string[] {
+  if (!Array.isArray(v) || v.some((c) => typeof c !== "string" || !c.trim())) {
+    throw new AskpadError("invalid", "categories must be an array of non-empty strings.");
+  }
+  return [...new Set((v as string[]).map((c) => c.trim()))];
+}
+
+function normalizeMode(v: unknown): Mode {
+  if (v === "single" || v === "multiple") return v;
+  throw new AskpadError("invalid", `mode must be "single" or "multiple".`);
+}
+
+/** Give each suggestion a key (a, b, c, ...) if missing; keys must be unique. */
+export function normalizeSuggestions(v: QuestionInput["suggestions"]): Suggestion[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw new AskpadError("invalid", "suggestions must be an array.");
+  const taken = new Set(v.map((s) => s?.key).filter((k): k is string => typeof k === "string"));
+  let next = 0;
+  const auto = () => {
+    for (;;) {
+      const n = next++;
+      const k = n < 26 ? String.fromCharCode(97 + n) : `s${n}`;
+      if (!taken.has(k)) {
+        taken.add(k);
+        return k;
+      }
+    }
+  };
+  const seen = new Set<string>();
+  return v.map((s, i) => {
+    if (!s || typeof s !== "object") throw new AskpadError("invalid", `suggestions[${i}] must be an object with a label.`);
+    const label = requireText(s.label, `suggestions[${i}].label`);
+    const key = s.key ?? auto();
+    if (typeof key !== "string" || !SLUG.test(key)) throw new AskpadError("invalid", `suggestions[${i}].key ${JSON.stringify(key)} is invalid.`);
+    if (seen.has(key)) throw new AskpadError("invalid", `Duplicate suggestion key ${JSON.stringify(key)}.`);
+    seen.add(key);
+    const out: Suggestion = { key, label };
+    if (typeof s.explanation === "string" && s.explanation.trim()) out.explanation = s.explanation.trim();
+    return out;
+  });
+}
+
+function normalizeInput(input: QuestionInput, where: string): Record<string, unknown> {
+  try {
+    if (!input || typeof input !== "object") throw new AskpadError("invalid", "question must be an object.");
+    const data: Record<string, unknown> = { title: requireText(input.title, "title") };
+    if (input.context !== undefined && input.context !== "") data.context = requireText(input.context, "context");
+    if (input.source !== undefined && input.source !== "") data.source = requireText(input.source, "source");
+    data.categories = input.categories === undefined ? [] : normalizeCategories(input.categories);
+    data.mode = input.mode === undefined ? "single" : normalizeMode(input.mode);
+    const suggestions = normalizeSuggestions(input.suggestions);
+    data.suggestions = suggestions;
+    if (input.recommended) {
+      const key = input.recommended.key;
+      if (!suggestions.some((s) => s.key === key)) {
+        throw new AskpadError("invalid", `recommended key ${JSON.stringify(key)} is not one of the suggestions (${suggestions.map((s) => s.key).join(", ") || "none"}).`);
+      }
+      data.recommended = input.recommended.reason ? { key, reason: input.recommended.reason } : { key };
+    }
+    return data;
+  } catch (e) {
+    if (e instanceof AskpadError && where) throw new AskpadError(e.code, where + e.message);
+    throw e;
+  }
+}
+
+/** Append lines in one write() call and fsync. Adds a leading newline if the file does not end with one. */
+function appendLines(path: string, lines: string[]): void {
+  const fd = openSync(path, "a+");
+  try {
+    const size = fstatSync(fd).size;
+    let prefix = "";
+    if (size > 0) {
+      const b = Buffer.alloc(1);
+      readSync(fd, b, 0, 1, size - 1);
+      if (b[0] !== 0x0a) prefix = "\n";
+    }
+    writeSync(fd, prefix + lines.join("\n") + "\n");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export { emptyState };
