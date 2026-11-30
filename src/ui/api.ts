@@ -1,10 +1,11 @@
-import type { Question } from "../core/types.js";
+import type { Question, Warning } from "../core/types.js";
 
 export interface Snapshot {
   project: string;
   by: string;
   categories: string[];
   questions: Question[];
+  warnings: Warning[];
 }
 
 export interface WriteResult {

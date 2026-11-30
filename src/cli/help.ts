@@ -29,6 +29,8 @@ Commands:
 
 Output is JSON by default (add --pretty for people). Errors go to stderr as
 {"error":{"code","message"}} with a non-zero exit code (1 = failed, 2 = bad usage).
+If a merge left two questions claiming one id, output also has
+"warnings":[{"code":"duplicate_id","id","message","kept","ignored","otherLines"}] (exit code unchanged).
 Ids: any command taking <id> accepts several, unique prefixes, and old ids after a rename.
 Statuses: open -> later | answered -> applied.  'reopen' returns any of them to open.
 
@@ -238,6 +240,11 @@ If an answer is unclear, add a follow-up question or 'reopen' it with --note con
   askpad search <text>                 find a past decision before asking again
   askpad update <id> --context "…"     improve a question
   askpad delete <id>...                remove a question that no longer matters (reversible)
+
+## Warnings
+If output has "warnings" with code "duplicate_id", two questions claim one id (usually after a merge).
+One of them is hidden or kept its old id, and answers under that id may belong to either.
+Tell the human, with the message, before acting on or changing that id.
 
 ## Conventions
 - Output is JSON on stdout; errors are JSON on stderr with a non-zero exit code.

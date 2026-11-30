@@ -118,6 +118,7 @@ data.jsonl — one event per line, never edited:
 ```
 - Ops: `create`, `update` (changed fields only), `answer`, `status` (used by defer/apply/reopen), `rename`, `delete`, `restore`.
 - Replay sorted by `at`, file order as tie-break, so state stays right after a union merge interleaves lines.
+- Duplicate ids (two branches claim one): replay gives it to the earlier event, ignores the later `create` or `rename`, and reports a `duplicate_id` warning with line numbers in CLI output and on the page. Identical repeated lines are not a clash. Never auto-repair.
 - IDs: prefix + 4 random base32 chars (`Q-7k2m`); after `rename` the old ID keeps working as an alias; unique prefixes of IDs are accepted.
 - `by`: from `--by`, else `ASKPAD_ACTOR`, else git `user.name`; the UI uses git name or a configured value.
 - Status flow: `open → later | answered`, `answered → applied`, `reopen` returns any to `open` (keeps the last answer so it can be edited).

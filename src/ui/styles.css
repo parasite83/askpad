@@ -87,6 +87,7 @@ fieldset { border: 0; margin: 0.6rem 0 0; padding: 0; min-width: 0; }
 .field textarea, .note textarea { flex: 1; }
 .note { margin-top: 0.5rem; padding: 0 0.5rem; }
 .conflict { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.4rem 0; padding: 0.4rem 0.6rem; border: 1px solid var(--warn); border-radius: 6px; }
+.log-warning { margin: 0 0 0.8rem; padding: 0.6rem 0.8rem; border: 1px solid var(--warn); border-radius: 8px; background: var(--panel); }
 .conflict blockquote { flex-basis: 100%; margin: 0; white-space: pre-wrap; }
 .card footer { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; align-items: center; margin-top: 0.7rem; font-size: 0.9rem; }
 .hint { color: var(--muted); margin-right: auto; }

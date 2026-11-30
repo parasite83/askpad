@@ -32,6 +32,11 @@ If an answer is unclear, add a follow-up question or 'reopen' it with --note con
   askpad update <id> --context "…"     improve a question
   askpad delete <id>...                remove a question that no longer matters (reversible)
 
+## Warnings
+If output has "warnings" with code "duplicate_id", two questions claim one id (usually after a merge).
+One of them is hidden or kept its old id, and answers under that id may belong to either.
+Tell the human, with the message, before acting on or changing that id.
+
 ## Conventions
 - Output is JSON on stdout; errors are JSON on stderr with a non-zero exit code.
 - Set ASKPAD_ACTOR (or pass --by) so changes are attributed to you, e.g. ASKPAD_ACTOR=claude.

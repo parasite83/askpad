@@ -196,6 +196,7 @@ export async function startServer(opts: ServerOptions): Promise<RunningServer> {
       prefix: cfg.prefix,
       categories: cfg.categories,
       questions: state.questions,
+      warnings: state.warnings,
     };
   }
 

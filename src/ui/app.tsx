@@ -216,6 +216,9 @@ export function App() {
       </header>
 
       <main>
+        {snapshot.warnings.map((w) => (
+          <div key={`w:${w.id}:${w.ignored.line}`} class="log-warning" role="alert">{w.message}</div>
+        ))}
         {visible.length === 0 && <p class="empty">{live.length ? "No questions match these filters." : "No questions yet. Add one with: askpad add \"…\""}</p>}
         {/* One flat keyed list, so a card keeps its DOM node when sections change. */}
         {parts.map((section) => (

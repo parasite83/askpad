@@ -61,6 +61,30 @@ export interface Question {
   updatedBy: string;
 }
 
+/**
+ * Two events claim the same id, which a merge of two branches can cause. The earlier one has it;
+ * the later `create` or `rename` is ignored until someone fixes the log by hand.
+ */
+export interface Warning {
+  code: "duplicate_id";
+  id: string;
+  message: string;
+  /** The question that has the id, and the line that gave it the id. */
+  kept: ClashSide;
+  /** The ignored event: after a "create" its question is hidden, after a "rename" it keeps its old id. */
+  ignored: ClashSide & { op: "create" | "rename" };
+  /** Other lines recorded under the id. All apply to the kept question, whichever they were meant for. */
+  otherLines: number[];
+}
+
+export interface ClashSide {
+  /** Line number in data.jsonl. */
+  line: number;
+  title: string;
+  by: string;
+  at: string;
+}
+
 export interface Config {
   version: 1;
   prefix: string;

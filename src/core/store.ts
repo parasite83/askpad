@@ -15,6 +15,7 @@ import {
   type Question,
   type QuestionInput,
   type Suggestion,
+  type Warning,
 } from "./types.js";
 
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
@@ -67,6 +68,8 @@ export class Store {
   readonly dataPath: string;
   readonly lockPath: string;
   readonly configPath: string;
+  /** Warnings from the most recent read of the log. */
+  warnings: Warning[] = [];
 
   constructor(readonly dir: string) {
     this.dataPath = join(dir, "data.jsonl");
@@ -154,7 +157,9 @@ export class Store {
   }
 
   async load(): Promise<State> {
-    return replay(await this.events());
+    const state = replay(await this.events());
+    this.warnings = state.warnings;
+    return state;
   }
 
   /**
@@ -164,7 +169,7 @@ export class Store {
   async mutate<T = void>(fn: (state: State, config: Config) => { events: Mutation; result?: T; config?: Config }): Promise<{ events: AskpadEvent[]; state: State; result: T }> {
     return withLock(this.lockPath, async () => {
       const config = await this.readConfig();
-      const state = replay(await this.events());
+      const state = await this.load();
       const out = fn(state, config);
       const events = out.events === null ? [] : Array.isArray(out.events) ? out.events : [out.events];
       if (events.length) {

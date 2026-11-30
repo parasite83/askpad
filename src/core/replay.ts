@@ -1,9 +1,12 @@
 import { AskpadError } from "./errors.js";
-import type { AskpadEvent, EventOp, Question, Status, Suggestion } from "./types.js";
+import type { AskpadEvent, ClashSide, EventOp, Question, Status, Suggestion, Warning } from "./types.js";
 
 const OPS: ReadonlySet<string> = new Set<EventOp>([
   "create", "update", "answer", "status", "rename", "delete", "restore",
 ]);
+
+/** Line number of each parsed event, for reporting. */
+const lineOf = new WeakMap<AskpadEvent, number>();
 
 /** Parse data.jsonl text into events. Throws with a line number on any problem. Never repairs. */
 export function parseLog(text: string, file = "data.jsonl"): AskpadEvent[] {
@@ -32,6 +35,7 @@ export function parseLog(text: string, file = "data.jsonl"): AskpadEvent[] {
     }
     const problem = checkEvent(obj);
     if (problem) throw new AskpadError("corrupt_log", `${file}:${n}: invalid event (${problem})`);
+    lineOf.set(obj as AskpadEvent, n);
     events.push(obj as AskpadEvent);
   });
   return events;
@@ -56,10 +60,12 @@ export interface State {
   byId: Map<string, Question>;
   /** Events per question, in replay order. */
   history: Map<Question, AskpadEvent[]>;
+  /** Problems found in the log that someone should fix. */
+  warnings: Warning[];
 }
 
 export function emptyState(): State {
-  return { questions: [], byId: new Map(), history: new Map() };
+  return { questions: [], byId: new Map(), history: new Map(), warnings: [] };
 }
 
 /** Rebuild state. Events are ordered by timestamp, file order as tie-break. */
@@ -70,6 +76,7 @@ export function replay(events: AskpadEvent[]): State {
     .map((x) => x.e);
   const state = emptyState();
   for (const e of sorted) applyEvent(state, e);
+  for (const w of state.warnings) describe(w, events);
   return state;
 }
 
@@ -77,7 +84,12 @@ export function replay(events: AskpadEvent[]): State {
 export function applyEvent(state: State, e: AskpadEvent): void {
   const d = e.data ?? {};
   if (e.op === "create") {
-    if (state.byId.has(e.id)) return;
+    const owner = state.byId.get(e.id);
+    if (owner) {
+      // The same line twice (a merge can repeat it) is harmless; a different question is not.
+      if (!state.history.get(owner)!.some((other) => sameEvent(other, e))) addClash(state, owner, e.id, e, "create", String(d.title ?? ""));
+      return;
+    }
     const q: Question = {
       id: e.id,
       title: String(d.title ?? ""),
@@ -131,7 +143,12 @@ export function applyEvent(state: State, e: AskpadEvent): void {
       break;
     case "rename": {
       const to = String(d.to ?? "");
-      if (!to || state.byId.has(to)) break;
+      if (!to) break;
+      const owner = state.byId.get(to);
+      if (owner) {
+        if (owner !== q) addClash(state, owner, to, e, "rename", titleAtCreation(state, q));
+        break;
+      }
       q.aliases.push(q.id);
       q.id = to;
       state.byId.set(to, q);
@@ -144,6 +161,47 @@ export function applyEvent(state: State, e: AskpadEvent): void {
       q.deleted = false;
       break;
   }
+}
+
+function sameEvent(a: AskpadEvent, b: AskpadEvent): boolean {
+  return a.op === b.op && a.id === b.id && a.at === b.at && a.by === b.by && JSON.stringify(a.data) === JSON.stringify(b.data);
+}
+
+/** Titles come from the create event: later edits under a clashing id may belong to the other question. */
+function titleAtCreation(state: State, q: Question): string {
+  return String(state.history.get(q)![0]!.data?.title ?? "");
+}
+
+function side(e: AskpadEvent, title: string): ClashSide {
+  return { line: lineOf.get(e) ?? 0, title, by: e.by, at: e.at };
+}
+
+function addClash(state: State, owner: Question, id: string, e: AskpadEvent, op: "create" | "rename", title: string): void {
+  const claim = state.history.get(owner)!.find((x) => (x.op === "create" && x.id === id) || (x.op === "rename" && x.data?.to === id))!;
+  const ignored = { op, ...side(e, title) };
+  // A repeated copy of an ignored line is the same clash.
+  if (state.warnings.some((w) => w.id === id && w.ignored.op === op && w.ignored.at === e.at && w.ignored.by === e.by && w.ignored.title === title)) return;
+  state.warnings.push({ code: "duplicate_id", id, message: "", kept: side(claim, titleAtCreation(state, owner)), ignored, otherLines: [] });
+}
+
+/** Fill in the other lines and the message once the whole log has been read. */
+function describe(w: Warning, events: AskpadEvent[]): void {
+  const { id, kept, ignored } = w;
+  const claims = new Set([kept.line, ignored.line]);
+  w.otherLines = events.filter((e) => e.id === id).map((e) => lineOf.get(e) ?? 0).filter((n) => !claims.has(n));
+  const name = (s: ClashSide) => `${JSON.stringify(s.title)} (by ${s.by}, line ${s.line})`;
+  const others = w.otherLines.length ? `${w.otherLines.length > 1 ? "lines" : "line"} ${w.otherLines.join(", ")}` : "";
+  const effect =
+    ignored.op === "create"
+      ? `${name(ignored)} was added with the same id and is hidden.`
+      : `The rename of ${name(ignored)} to the same id is ignored, so it keeps its old id.`;
+  const also = others ? ` Changes on ${others} are recorded under ${id} and all apply to the first question, whichever they were meant for.` : "";
+  const where = ignored.op === "create" ? `the "id" on line ${ignored.line}` : `"to" on line ${ignored.line}`;
+  w.message =
+    `Duplicate id ${id}: it belongs to ${name(kept)}. ${effect}${also} ` +
+    `To fix, edit .askpad/data.jsonl by hand: put an unused id in ${where}` +
+    `${others ? `, and in the "id" of ${w.otherLines.length > 1 ? `any of ${others}` : `${others} if it was`} meant for that question` : ""}. ` +
+    `'git blame .askpad/data.jsonl' shows which commit each line came from.`;
 }
 
 function setOpt(q: Question, key: "context" | "source" | "recommended", v: unknown): void {

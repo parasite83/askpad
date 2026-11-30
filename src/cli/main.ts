@@ -171,7 +171,12 @@ export async function main(argv: string[], io: IO): Promise<number> {
       store: () => (store ??= new Store(findAskpadDir(io.cwd, { local: Boolean(values.local) }))),
     };
     const out = await cmd.run(ctx);
-    io.out((pretty ? out.pretty : JSON.stringify(out.json, null, 2)) + "\n");
+    // Problems in the log go with the result of every command that read it.
+    const warnings = store?.warnings ?? [];
+    const text = pretty
+      ? [out.pretty, ...warnings.map((w) => `Warning: ${w.message}`)].join("\n\n")
+      : JSON.stringify(warnings.length ? { ...(out.json as object), warnings } : out.json, null, 2);
+    io.out(text + "\n");
     return 0;
   } catch (e) {
     const err = e instanceof AskpadError ? e : new AskpadError("invalid", (e as Error).message ?? String(e));

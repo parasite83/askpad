@@ -10,10 +10,10 @@ Node 22 or newer. No runtime dependencies, no database, no accounts.
 Askpad is not on npm yet. Install it from its git repository:
 
 ```sh
-npm install -g --install-links github:parasite83/askpad#v0.2.0
+npm install -g --install-links github:parasite83/askpad#v0.2.1
 ```
 
-Leave off `#v0.2.0` to get the latest commit. For one project only: `npm install -D github:parasite83/askpad#v0.2.0`.
+Leave off `#v0.2.1` to get the latest commit. For one project only: `npm install -D github:parasite83/askpad#v0.2.1`.
 
 Keep `--install-links`: without it, npm 10 leaves a global install from git pointing at a temporary folder, and the `askpad` command is missing.
 
@@ -165,6 +165,7 @@ Requests are refused unless their `Host` is `localhost`, a loopback address, the
 - `.askpad/data.jsonl` is an append-only log with one event per line. Current state is built by replaying it.
 - The CLI and the server take a lock for every write, so they can run at the same time.
 - `init` marks the log `merge=union` in `.gitattributes`, so additions from two branches merge without conflicts.
+- If two branches give different questions the same id (possible with readable ids), the earlier one keeps it. The other is hidden, or keeps its old id if the clash came from `rename`. Every command that reads the log then adds a `warnings` entry (printed as "Warning:" with `--pretty`), and the web page shows it. The message names the lines to edit in `data.jsonl`; Askpad does not change them itself.
 - A broken line stops Askpad with an error naming the line number. It never repairs the file by itself; fix or remove that line by hand.
 - In a git worktree, Askpad uses the main tree's `.askpad/`. Pass `--local`, or set `"useMainTree": false`, to use the worktree's own.
 
