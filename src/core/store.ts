@@ -55,6 +55,9 @@ export interface UpdateFields extends Omit<Partial<QuestionInput>, "context" | "
   context?: string | null;
   source?: string | null;
   recommended?: QuestionInput["recommended"] | null;
+  /** Add/remove individual categories without replacing the whole list. */
+  addCategories?: string[];
+  removeCategories?: string[];
 }
 
 export type Mutation = AskpadEvent[] | AskpadEvent | null;
@@ -90,11 +93,53 @@ export class Store {
     return withLock(this.lockPath, async () => {
       const cfg = await this.readConfig();
       const next = update(cfg) ?? cfg;
-      const tmp = this.configPath + `.${process.pid}.tmp`;
-      await writeFile(tmp, JSON.stringify(next, null, 2) + "\n");
-      await rename(tmp, this.configPath);
+      await this.saveConfig(next);
       return next;
     });
+  }
+
+  private async saveConfig(next: Config): Promise<void> {
+    const tmp = this.configPath + `.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(next, null, 2) + "\n");
+    await rename(tmp, this.configPath);
+  }
+
+  // ---- categories ----------------------------------------------------------
+
+  async addCategory(name: string): Promise<string[]> {
+    const n = requireText(name, "category");
+    const { result } = await this.mutate<string[]>((_s, config) => {
+      if (config.categories.includes(n)) throw new AskpadError("conflict", `Category ${JSON.stringify(n)} already exists.`);
+      const next = { ...config, categories: [...config.categories, n] };
+      return { events: null, config: next, result: next.categories };
+    });
+    return result;
+  }
+
+  /** Remove a category from config and from every question that uses it. */
+  async removeCategory(name: string, by: string): Promise<{ categories: string[]; changed: string[] }> {
+    const { result } = await this.mutate<{ categories: string[]; changed: string[] }>((state, config) => {
+      const users = state.questions.filter((q) => q.categories.includes(name));
+      if (!config.categories.includes(name) && !users.length) throw new AskpadError("not_found", `No category ${JSON.stringify(name)}.`);
+      const events = users.map((q) => ev("update", q.id, by, { categories: q.categories.filter((c) => c !== name) }));
+      const next = { ...config, categories: config.categories.filter((c) => c !== name) };
+      return { events, config: next, result: { categories: next.categories, changed: users.map((q) => q.id) } };
+    });
+    return result;
+  }
+
+  /** Rename a category in config and in every question that uses it (merges if `to` exists). */
+  async renameCategory(from: string, to: string, by: string): Promise<{ categories: string[]; changed: string[] }> {
+    const target = requireText(to, "new category name");
+    const { result } = await this.mutate<{ categories: string[]; changed: string[] }>((state, config) => {
+      const users = state.questions.filter((q) => q.categories.includes(from));
+      if (!config.categories.includes(from) && !users.length) throw new AskpadError("not_found", `No category ${JSON.stringify(from)}.`);
+      const swap = (list: string[]) => [...new Set(list.map((c) => (c === from ? target : c)))];
+      const events = users.map((q) => ev("update", q.id, by, { categories: swap(q.categories) }));
+      const next = { ...config, categories: swap(config.categories) };
+      return { events, config: next, result: { categories: next.categories, changed: users.map((q) => q.id) } };
+    });
+    return result;
   }
 
   async events(): Promise<AskpadEvent[]> {
@@ -115,7 +160,7 @@ export class Store {
    * Read-validate-append under the lock. `fn` sees current state and returns the events to append
    * (it may throw AskpadError to reject). Events are written in one write call and fsynced.
    */
-  async mutate<T = void>(fn: (state: State, config: Config) => { events: Mutation; result?: T }): Promise<{ events: AskpadEvent[]; state: State; result: T }> {
+  async mutate<T = void>(fn: (state: State, config: Config) => { events: Mutation; result?: T; config?: Config }): Promise<{ events: AskpadEvent[]; state: State; result: T }> {
     return withLock(this.lockPath, async () => {
       const config = await this.readConfig();
       const state = replay(await this.events());
@@ -125,6 +170,12 @@ export class Store {
         appendLines(this.dataPath, events.map((e) => JSON.stringify(e)));
         for (const e of events) applyEvent(state, e);
       }
+      // Categories used by questions are registered in config automatically.
+      let nextConfig = out.config ?? config;
+      const used = events.flatMap((e) => (Array.isArray(e.data?.categories) ? (e.data!.categories as string[]) : []));
+      const missing = used.filter((c) => !nextConfig.categories.includes(c));
+      if (missing.length) nextConfig = { ...nextConfig, categories: [...nextConfig.categories, ...new Set(missing)] };
+      if (nextConfig !== config) await this.saveConfig(nextConfig);
       return { events, state, result: out.result as T };
     });
   }
@@ -157,6 +208,12 @@ export class Store {
       if ("context" in f) data.context = f.context === null || f.context === "" ? null : requireText(f.context, "context");
       if ("source" in f) data.source = f.source === null || f.source === "" ? null : requireText(f.source, "source");
       if (f.categories !== undefined) data.categories = normalizeCategories(f.categories);
+      if (f.addCategories !== undefined || f.removeCategories !== undefined) {
+        const base = (data.categories as string[] | undefined) ?? q.categories;
+        const add = normalizeCategories(f.addCategories ?? []);
+        const drop = new Set(normalizeCategories(f.removeCategories ?? []));
+        data.categories = [...new Set([...base, ...add])].filter((c) => !drop.has(c));
+      }
       if (f.mode !== undefined) data.mode = normalizeMode(f.mode);
       if (f.suggestions !== undefined) data.suggestions = normalizeSuggestions(f.suggestions as QuestionInput["suggestions"]);
       if ("recommended" in f) data.recommended = f.recommended ?? null;
@@ -185,6 +242,15 @@ export class Store {
       }
       const note = a.note === undefined ? (q.answer?.note ?? null) : a.note?.trim() ? a.note.trim() : null;
       return [ev("answer", q.id, by, { selected, other, note })];
+    });
+  }
+
+  /** Answer each question with its recommended suggestion. Fails (writing nothing) if any has none. */
+  async acceptRecommended(ids: string[], by: string): Promise<Question[]> {
+    return this.each(ids, (q) => {
+      if (!q.recommended) throw new AskpadError("invalid", `${q.id} has no recommended suggestion.`);
+      if (q.status === "applied") throw new AskpadError("conflict", `${q.id} is already applied; \`reopen\` it first.`);
+      return [ev("answer", q.id, by, { selected: [q.recommended.key], other: null, note: q.answer?.note ?? null })];
     });
   }
 

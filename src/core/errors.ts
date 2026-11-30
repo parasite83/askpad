@@ -7,7 +7,8 @@ export type ErrorCode =
   | "ambiguous_id"
   | "invalid"
   | "conflict"
-  | "lock_timeout";
+  | "lock_timeout"
+  | "usage";
 
 export class AskpadError extends Error {
   constructor(
