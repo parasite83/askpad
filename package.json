@@ -20,7 +20,7 @@
     "build": "tsc -p tsconfig.build.json && vite build",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json",
     "test": "vitest run",
-    "prepare": "npm run build"
+    "prepare": "node scripts/prepare.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
