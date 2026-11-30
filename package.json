@@ -1,8 +1,14 @@
 {
   "name": "askpad",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Keeps track of the open questions between you and your AI agents — and their answers — in one organized place.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/parasite83/askpad.git"
+  },
+  "homepage": "https://github.com/parasite83/askpad#readme",
+  "bugs": "https://github.com/parasite83/askpad/issues",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -20,7 +26,8 @@
     "build": "tsc -p tsconfig.build.json && vite build",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json",
     "test": "vitest run",
-    "prepare": "node scripts/prepare.mjs"
+    "prepare": "node scripts/prepare.mjs",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

@@ -37,6 +37,11 @@ jobs:
         run: |
           git branch -f ci-install HEAD
           npm install -g --install-links "git+file://$GITHUB_WORKSPACE#ci-install"
+      - name: Upgrade over it from a packed release, twice
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          npm install -g "$RUNNER_TEMP"/askpad-*.tgz
+          npm install -g "$RUNNER_TEMP"/askpad-*.tgz
       - name: Smoke test the installed command
         run: |
           cd "$(mktemp -d)"
